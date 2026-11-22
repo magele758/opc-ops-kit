@@ -125,7 +125,7 @@ export interface StoredCrashGroup {
 }
 
 /**
- * Redacts emails, bearer/API/license tokens, and local user filesystem paths
+ * Redacts emails, bearer/API/license/URL-query tokens, and local user filesystem paths
  * from arbitrary strings before persistence or external sync.
  */
 export function scrubPii(text: string): string {
@@ -141,7 +141,13 @@ export function scrubPii(text: string): string {
     "[REDACTED_TOKEN]",
   );
 
-  // 2. API keys & license tokens (sk-..., cgk_..., OPCL1...., ghp_..., github_pat_...)
+  // 2. URL query & fragment secret parameters (?api_key=..., &token=..., &access_token=..., etc.)
+  out = out.replace(
+    /([?&#](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|session[_-]?token|client[_-]?secret|api[_-]?secret|license[_-]?key|token|secret|password)=)(?!\[REDACTED_TOKEN\](?:$|[&#\s"'`<>|()[\]{},;]))([^&#\s"'`<>|()[\]{},;]+)/gi,
+    "$1[REDACTED_TOKEN]",
+  );
+
+  // 3. API keys & license tokens (sk-..., cgk_..., OPCL1...., ghp_..., github_pat_...)
   out = out.replace(/\bsk-[A-Za-z0-9_-]{6,}\b/g, "[REDACTED_TOKEN]");
   out = out.replace(/\bcgk_[A-Za-z0-9_-]{4,}\b/g, "[REDACTED_TOKEN]");
   out = out.replace(
@@ -153,13 +159,13 @@ export function scrubPii(text: string): string {
     "[REDACTED_TOKEN]",
   );
 
-  // 3. Emails
+  // 4. Emails
   out = out.replace(
     /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
     "[REDACTED_EMAIL]",
   );
 
-  // 4. Local user directories (macOS /Users/<name>/, Windows C:\Users\<name>\ or C:/Users/<name>/, Linux /home/<name>/)
+  // 5. Local user directories (macOS /Users/<name>/, Windows C:\Users\<name>\ or C:/Users/<name>/, Linux /home/<name>/)
   out = out.replace(
     /[A-Za-z]:\\+Users\\+(?!\[USER\](?:\\|$))[^\\\s"':;<>|()[\]/]+\\+/gi,
     "/Users/[USER]/",
@@ -173,12 +179,16 @@ export function scrubPii(text: string): string {
     "/Users/[USER]/",
   );
   out = out.replace(
-    /\/Users\/(?!\[USER\](?:\/|$))[^/\s"':;<>|()[\]\\]+(?=$|[\s"':;<>|()[\]])/g,
+    /\/Users\/(?!\[USER\](?:$|[/\s"':;,`<>|()[\]\\]))[^/\s"':;,`<>|()[\]\\]+(?=$|[\s"':;,`<>|()[\]])/g,
     "/Users/[USER]",
   );
   out = out.replace(
     /\/home\/(?!\[USER\](?:\/|$))[^/\s"':;<>|()[\]\\]+\//g,
     "/home/[USER]/",
+  );
+  out = out.replace(
+    /\/home\/(?!\[USER\](?:$|[/\s"':;,`<>|()[\]\\]))[^/\s"':;,`<>|()[\]\\]+(?=$|[\s"':;,`<>|()[\]])/g,
+    "/home/[USER]",
   );
 
   return out;
@@ -197,7 +207,11 @@ export function scrubPiiValue<T>(value: T): T {
   if (value !== null && typeof value === "object") {
     const cleaned: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (/^(authorization|api[_-]?key|token|secret|password|license[_-]?key)$/i.test(key)) {
+      if (
+        /^(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|api[_-]?secret|token|secret|password|license[_-]?key)$/i.test(
+          key,
+        )
+      ) {
         cleaned[key] = "[REDACTED_TOKEN]";
       } else {
         cleaned[key] = scrubPiiValue(val);

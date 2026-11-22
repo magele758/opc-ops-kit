@@ -11,8 +11,8 @@ import {
 } from "./bridge.ts";
 import { createOpsServer, DEFAULT_HOST, DEFAULT_PORT } from "./server.ts";
 import { OpsStore } from "./store.ts";
-import { formatTracesAsCsv } from "./telemetry.ts";
-import { TICKET_CHANNELS } from "./triage.ts";
+import { formatTracesAsCsv, TRACE_COLUMNS } from "./telemetry.ts";
+import { DEFAULT_KB_ARTICLES, TICKET_CHANNELS } from "./triage.ts";
 import type { TicketChannel } from "./triage.ts";
 
 const USAGE = `opc-ops-kit v0.1.0 — Unified Support CRM, Telemetry & Bridges for OPC
@@ -22,6 +22,7 @@ Usage:
 
 Commands:
   serve           Start the local HTTP API server (default 127.0.0.1:52333)
+  doctor          Run health diagnostics (opc-ops doctor [--db <path>])
   ticket          Create and deterministically L1-triage a support ticket
   resolve         Mark a support ticket as resolved (optionally linked to version)
   followup        Prepare idempotent release follow-up messages for resolved tickets
@@ -116,6 +117,61 @@ export async function runCli(
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
       return 0;
+    }
+
+    if (command === "doctor") {
+      const { values } = parseArgs({
+        args: restArgs,
+        options: {
+          db: { type: "string" },
+          help: { type: "boolean", short: "h" },
+        },
+        strict: false,
+      });
+      if (values.help) {
+        io.log(USAGE);
+        return 0;
+      }
+
+      const dbPath = resolveDefaultDbPath(
+        typeof values.db === "string" ? values.db : undefined,
+      );
+      const store = new OpsStore(dbPath);
+      try {
+        const probe = store.db
+          .prepare("SELECT 1 AS ready")
+          .get() as { ready?: number } | undefined;
+        const dbReady = probe?.ready === 1;
+        const kbArticlesCount = store.listKbArticles().length;
+        const stats = store.summary();
+        const openTicketsCount = stats.tickets.open;
+        const crashGroupsCount = stats.telemetry.uniqueCrashFingerprints;
+        const traceColumnsCount = TRACE_COLUMNS.length;
+        const ok =
+          dbReady &&
+          kbArticlesCount >= DEFAULT_KB_ARTICLES.length &&
+          traceColumnsCount === 17;
+
+        io.log(
+          JSON.stringify(
+            {
+              ok,
+              command: "doctor",
+              nodeVersion: process.version,
+              dbPath,
+              kbArticlesCount,
+              openTicketsCount,
+              crashGroupsCount,
+              traceColumnsCount,
+            },
+            null,
+            2,
+          ),
+        );
+        return ok ? 0 : 1;
+      } finally {
+        store.close();
+      }
     }
 
     if (command === "ticket") {
