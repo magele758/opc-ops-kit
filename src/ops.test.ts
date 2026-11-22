@@ -64,6 +64,44 @@ describe("Privacy-First PII Scrubber & Crash Fingerprinting", () => {
     assert.deepEqual(objCleaned.nested, ["[REDACTED_TOKEN]"]);
   });
 
+  it("scrubs Linux home paths and URL query/fragment secrets idempotently", () => {
+    const raw = [
+      "Stack Linux: /home/ubuntu/workspace/reader/src/main.ts:88:12",
+      "Env HOME=/home/deploy_bot",
+      "Webhook: https://api.example.com/v1/notify?api_key=raw_key_998877&env=prod&token=jwt_secret_12345&access_token=ya29.a0AfH6SMB_xyz#refresh_token=rt_556677",
+      "OpenAI URL: https://gateway.example.org/chat?api_key=sk-proj-AbCdEfGhIjKl123456&stream=true",
+    ].join("\n");
+
+    const cleaned = scrubPii(raw);
+
+    assert.ok(!cleaned.includes("/home/ubuntu/"));
+    assert.ok(!cleaned.includes("/home/deploy_bot"));
+    assert.ok(!cleaned.includes("raw_key_998877"));
+    assert.ok(!cleaned.includes("jwt_secret_12345"));
+    assert.ok(!cleaned.includes("ya29.a0AfH6SMB_xyz"));
+    assert.ok(!cleaned.includes("rt_556677"));
+    assert.ok(!cleaned.includes("sk-proj-AbCdEfGhIjKl123456"));
+
+    assert.ok(
+      cleaned.includes("/home/[USER]/workspace/reader/src/main.ts:88:12"),
+    );
+    assert.ok(cleaned.includes("Env HOME=/home/[USER]"));
+    assert.ok(
+      cleaned.includes(
+        "https://api.example.com/v1/notify?api_key=[REDACTED_TOKEN]&env=prod&token=[REDACTED_TOKEN]&access_token=[REDACTED_TOKEN]#refresh_token=[REDACTED_TOKEN]",
+      ),
+    );
+    assert.ok(
+      cleaned.includes(
+        "https://gateway.example.org/chat?api_key=[REDACTED_TOKEN]&stream=true",
+      ),
+    );
+
+    // Idempotency across multiple passes
+    assert.equal(scrubPii(cleaned), cleaned);
+    assert.equal(scrubPii(scrubPii(cleaned)), cleaned);
+  });
+
   it("computes stable 16-char SHA-256 crash fingerprints across line drift and user paths", () => {
     const stackMac = [
       "TypeError: Cannot read properties of undefined (reading 'voice')",
@@ -1060,6 +1098,108 @@ describe("CLI Commands", () => {
         1,
       );
       assert.equal(errors.length, 1);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs doctor command and outputs deterministic health diagnostics JSON", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "opc-ops-doctor-test-"));
+    const tempDb = join(tempDir, "doctor-ops.db");
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const io = {
+      log: (m: string) => logs.push(m),
+      error: (m: string) => errors.push(m),
+    };
+
+    try {
+      // Verify help output documents doctor
+      assert.equal(await runCli(["--help"], io), 0);
+      assert.ok(logs[0].includes("doctor"));
+
+      // Fresh DB diagnostics
+      logs.length = 0;
+      assert.equal(await runCli(["doctor", "--db", tempDb], io), 0);
+      const firstOutput = logs[0];
+      const diag = JSON.parse(firstOutput) as {
+        ok: boolean;
+        command: string;
+        nodeVersion: string;
+        dbPath: string;
+        kbArticlesCount: number;
+        openTicketsCount: number;
+        crashGroupsCount: number;
+        traceColumnsCount: number;
+      };
+
+      assert.equal(diag.ok, true);
+      assert.equal(diag.command, "doctor");
+      assert.equal(diag.nodeVersion, process.version);
+      assert.equal(diag.dbPath, tempDb);
+      assert.equal(diag.kbArticlesCount, 5);
+      assert.equal(diag.openTicketsCount, 0);
+      assert.equal(diag.crashGroupsCount, 0);
+      assert.equal(diag.traceColumnsCount, 17);
+
+      // Deterministic across repeated runs
+      logs.length = 0;
+      assert.equal(await runCli(["doctor", "--db", tempDb], io), 0);
+      assert.equal(logs[0], firstOutput);
+
+      // Reflects open tickets and crash groups after activity
+      await runCli(
+        [
+          "ticket",
+          "--db",
+          tempDb,
+          "--product",
+          "doc-app",
+          "--channel",
+          "email",
+          "--customer",
+          "doc_cust_1",
+          "--subject",
+          "Crash when exporting PDF",
+          "--body",
+          "App crashes at /home/ubuntu/doc-app/src/pdf.ts:14:2?token=sec_999",
+        ],
+        io,
+      );
+      await runCli(
+        [
+          "crash",
+          "--db",
+          tempDb,
+          "--product",
+          "doc-app",
+          "--error",
+          "RangeError",
+          "--message",
+          "Out of bounds",
+          "--stack",
+          "RangeError: Out of bounds\n    at exportPdf (/home/ubuntu/doc-app/src/pdf.ts:14:2)",
+          "--version",
+          "1.0.0",
+          "--os",
+          "linux",
+        ],
+        io,
+      );
+
+      logs.length = 0;
+      assert.equal(await runCli(["doctor", "--db", tempDb], io), 0);
+      const updatedDiag = JSON.parse(logs[0]) as {
+        ok: boolean;
+        openTicketsCount: number;
+        crashGroupsCount: number;
+        traceColumnsCount: number;
+      };
+      assert.equal(updatedDiag.ok, true);
+      assert.equal(updatedDiag.openTicketsCount, 1);
+      assert.equal(updatedDiag.crashGroupsCount, 1);
+      assert.equal(updatedDiag.traceColumnsCount, 17);
+      assert.equal(errors.length, 0);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
