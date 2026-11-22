@@ -9,13 +9,15 @@ import {
   syncTicketToOpcOs,
   syncTracesToDataAnalysis,
 } from "./bridge.ts";
+import { DIGEST_FORMATS, formatDigestAsMarkdown } from "./digest.ts";
+import type { DigestFormat } from "./digest.ts";
 import { createOpsServer, DEFAULT_HOST, DEFAULT_PORT } from "./server.ts";
 import { OpsStore } from "./store.ts";
 import { formatTracesAsCsv } from "./telemetry.ts";
 import { TICKET_CHANNELS } from "./triage.ts";
 import type { TicketChannel } from "./triage.ts";
 
-const USAGE = `opc-ops-kit v0.1.0 — Unified Support CRM, Telemetry & Bridges for OPC
+export const USAGE = `opc-ops-kit v0.1.0 — Unified Support CRM, Telemetry & Bridges for OPC
 
 Usage:
   opc-ops <command> [options]
@@ -28,8 +30,12 @@ Commands:
   event           Record a privacy-scrubbed client telemetry event
   crash           Record and fingerprint a crash report
   summary         Inspect cross-product or per-product support & telemetry health
+  digest          Generate privacy-scrubbed weekly support & crash digest (json|md)
   export-traces   Export canonical 17-column traces (JSON or CSV)
   sync            Sync pending escalations/activations to opc-os or traces to data_analysis
+
+Digest Usage:
+  opc-ops digest [--db <path>] [--product <slug>] [--format json|md]
 
 Common Options:
   --db <path>     SQLite database file (default: $OPS_DB_PATH or ./data/opc-ops.db)
@@ -391,6 +397,70 @@ export async function runCli(
           typeof values.product === "string" ? values.product : undefined,
         );
         io.log(JSON.stringify(result, null, 2));
+      } finally {
+        store.close();
+      }
+      return 0;
+    }
+
+    if (command === "digest") {
+      const { values } = parseArgs({
+        args: restArgs,
+        options: {
+          db: { type: "string" },
+          product: { type: "string" },
+          format: { type: "string" },
+          since: { type: "string" },
+          top: { type: "string" },
+          out: { type: "string" },
+          help: { type: "boolean", short: "h" },
+        },
+        strict: false,
+      });
+      if (values.help) {
+        io.log(USAGE);
+        return 0;
+      }
+
+      const format = String(values.format || "json")
+        .trim()
+        .toLowerCase() as DigestFormat;
+      if (!DIGEST_FORMATS.includes(format)) {
+        throw new Error(
+          `Invalid --format '${format}'. Expected one of: ${DIGEST_FORMATS.join(", ")}`,
+        );
+      }
+
+      const topCrashLimit =
+        typeof values.top === "string" && values.top.trim()
+          ? Number(values.top)
+          : undefined;
+
+      const store = new OpsStore(
+        resolveDefaultDbPath(
+          typeof values.db === "string" ? values.db : undefined,
+        ),
+      );
+      try {
+        const digest = store.digest({
+          product:
+            typeof values.product === "string" ? values.product : undefined,
+          since: typeof values.since === "string" ? values.since : undefined,
+          topCrashLimit:
+            typeof topCrashLimit === "number" && Number.isFinite(topCrashLimit)
+              ? topCrashLimit
+              : undefined,
+        });
+        const output =
+          format === "md"
+            ? formatDigestAsMarkdown(digest)
+            : JSON.stringify(digest, null, 2);
+        if (typeof values.out === "string" && values.out.trim()) {
+          writeFileSync(values.out.trim(), output, "utf8");
+          io.log(`Wrote weekly digest (${format}) to ${values.out.trim()}`);
+        } else {
+          io.log(output);
+        }
       } finally {
         store.close();
       }

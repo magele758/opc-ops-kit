@@ -6,16 +6,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { runCli } from "./cli.ts";
+import { runCli, USAGE } from "./cli.ts";
 import {
+  buildWeeklyDigest,
   computeCrashFingerprint,
   createOpsServer,
+  formatDigestAsMarkdown,
   OpsStore,
   scrubPii,
   scrubPiiValue,
   TRACE_COLUMNS,
   triageTicket,
 } from "./index.ts";
+import type { WeeklyDigest } from "./index.ts";
 
 describe("Privacy-First PII Scrubber & Crash Fingerprinting", () => {
   it("scrubs emails, bearer/API/license tokens, and macOS/Windows local user paths", () => {
@@ -925,8 +928,382 @@ describe("CLI Commands", () => {
       );
       assert.ok(logs[0].startsWith(TRACE_COLUMNS.join(",")));
       assert.equal(errors.length, 0);
+
+      // Verify USAGE documents digest subcommand
+      assert.ok(
+        USAGE.includes(
+          "opc-ops digest [--db <path>] [--product <slug>] [--format json|md]",
+        ),
+      );
+      logs.length = 0;
+      assert.equal(await runCli(["--help"], io), 0);
+      assert.ok(
+        logs[0].includes(
+          "opc-ops digest [--db <path>] [--product <slug>] [--format json|md]",
+        ),
+      );
+
+      // Seed an auto_reply_ready ticket + recurring crash with raw PII for CLI digest checks
+      assert.equal(
+        await runCli(
+          [
+            "ticket",
+            "--db",
+            dbFile,
+            "--id",
+            "tkt_cli_2",
+            "--product",
+            "cli-app",
+            "--channel",
+            "email",
+            "--customer",
+            "cli.leak@example.com",
+            "--subject",
+            "How to activate license offline?",
+            "--body",
+            "Need offline activation for OPCL1.cli.secret777 on /Users/alice/mac",
+          ],
+          io,
+        ),
+        0,
+      );
+
+      for (const cid of ["crs_cli_r1", "crs_cli_r2"]) {
+        assert.equal(
+          await runCli(
+            [
+              "crash",
+              "--db",
+              dbFile,
+              "--id",
+              cid,
+              "--product",
+              "cli-app",
+              "--customer",
+              "cli.leak@example.com",
+              "--error",
+              "RangeError",
+              "--message",
+              "Index out of bounds for cli.leak@example.com with sk-cliSecret999999",
+              "--stack",
+              "RangeError: Index out of bounds\n    at decode (/Users/bob/cli/src/codec.ts:27:4)",
+              "--version",
+              "0.2.0",
+              "--os",
+              "macOS 15",
+            ],
+            io,
+          ),
+          0,
+        );
+      }
+
+      // CLI digest --format json
+      logs.length = 0;
+      assert.equal(
+        await runCli(
+          ["digest", "--db", dbFile, "--product", "cli-app", "--format", "json"],
+          io,
+        ),
+        0,
+      );
+      const cliDigestJson = JSON.parse(logs[0]) as WeeklyDigest;
+      assert.equal(cliDigestJson.product, "cli-app");
+      assert.equal(cliDigestJson.tickets.total, 2);
+      assert.equal(cliDigestJson.tickets.open, 1);
+      assert.equal(cliDigestJson.tickets.resolved, 1);
+      assert.equal(cliDigestJson.tickets.autoReplyReady, 1);
+      assert.equal(cliDigestJson.tickets.autoReplyHitRate, 50);
+      assert.equal(cliDigestJson.tickets.byCategory.bug, 1);
+      assert.equal(cliDigestJson.tickets.byCategory.how_to, 1);
+      assert.equal(cliDigestJson.tickets.bySeverity.p1, 1);
+      assert.equal(cliDigestJson.tickets.bySeverity.p2, 1);
+      assert.equal(cliDigestJson.crashes.totalOccurrences, 3);
+      assert.equal(cliDigestJson.crashes.uniqueFingerprints, 2);
+      assert.equal(cliDigestJson.crashes.topFingerprints[0].errorName, "RangeError");
+      assert.equal(cliDigestJson.crashes.topFingerprints[0].count, 2);
+      assert.equal(cliDigestJson.crashes.topFingerprints[1].errorName, "TypeError");
+      assert.equal(cliDigestJson.crashes.topFingerprints[1].count, 1);
+      assert.equal(cliDigestJson.pendingFollowups.total, 1);
+      assert.equal(cliDigestJson.pendingFollowups.items[0].ticketId, "tkt_cli_1");
+      assert.ok(!logs[0].includes("cli.leak@example.com"));
+      assert.ok(!logs[0].includes("OPCL1.cli.secret777"));
+      assert.ok(!logs[0].includes("sk-cliSecret999999"));
+      assert.ok(!logs[0].includes("/Users/bob/"));
+
+      // CLI digest --format md
+      logs.length = 0;
+      assert.equal(
+        await runCli(
+          ["digest", "--db", dbFile, "--product", "cli-app", "--format", "md"],
+          io,
+        ),
+        0,
+      );
+      const cliDigestMd = logs[0];
+      assert.ok(cliDigestMd.includes("# Weekly Support & Crash Digest — cli-app"));
+      assert.ok(cliDigestMd.includes("2 total (1 open, 1 resolved)"));
+      assert.ok(cliDigestMd.includes("50% (1/2)"));
+      assert.ok(cliDigestMd.indexOf("RangeError") < cliDigestMd.indexOf("TypeError"));
+      assert.ok(cliDigestMd.includes("Pending Release Follow-ups (1)"));
+      assert.ok(cliDigestMd.includes("tkt_cli_1"));
+      assert.ok(!cliDigestMd.includes("cli.leak@example.com"));
+      assert.ok(!cliDigestMd.includes("OPCL1.cli.secret777"));
+      assert.ok(!cliDigestMd.includes("sk-cliSecret999999"));
+      assert.ok(!cliDigestMd.includes("/Users/alice/"));
+      assert.ok(!cliDigestMd.includes("/Users/bob/"));
+      assert.equal(errors.length, 0);
+
+      // Invalid --format returns non-zero exit code
+      assert.equal(
+        await runCli(["digest", "--db", dbFile, "--format", "xml"], io),
+        1,
+      );
+      assert.equal(errors.length, 1);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Weekly Support & Crash Digest Builder (Pure JSON & Markdown)", () => {
+  it("summarizes tickets, categories, severities, auto-reply hit rate, sorted crashes, and pending follow-ups with zero raw PII", () => {
+    const store = new OpsStore(":memory:");
+    try {
+      // 1. Seed 6 focus-pro tickets across p0..p3, categories, open/resolved, and auto_reply_ready
+      store.createTicket({
+        ticketId: "tkt_dig_p0",
+        product: "focus-pro",
+        channel: "email",
+        customerId: "vip.reporter@example.com",
+        subject: "URGENT: Corrupted database and data loss",
+        body: "Lost all my data with sk-proj-SecretKey999999 at /Users/alice/vault.db",
+      });
+
+      const bugP1 = store.createTicket({
+        ticketId: "tkt_dig_p1_bug",
+        product: "focus-pro",
+        channel: "github_issue",
+        customerId: "alice.dev@example.org",
+        subject: "TypeError crash at /Users/alice/focus-pro/src/editor.ts",
+        body: "App crashes with TypeError when opening large Markdown file.",
+      });
+      store.resolveTicket(bugP1.ticketId, {
+        resolutionNote: "Fixed editor buffer bounds for alice.dev@example.org",
+        fixedInVersion: "1.5.0",
+      });
+
+      store.createTicket({
+        ticketId: "tkt_dig_refund",
+        product: "focus-pro",
+        channel: "email",
+        customerId: "billing.user@example.net",
+        subject: "Duplicate charge refund request",
+        body: "Charged twice on card, please refund one charge.",
+      });
+
+      const howToOffline = store.createTicket({
+        ticketId: "tkt_dig_howto_1",
+        product: "focus-pro",
+        channel: "email",
+        customerId: "offline.user@example.com",
+        subject: "How to activate license offline?",
+        body: "Need offline steps for OPCL1.vip.secret888",
+      });
+      store.resolveTicket(howToOffline.ticketId, {
+        resolutionNote: "Guided offline license import",
+      });
+
+      store.createTicket({
+        ticketId: "tkt_dig_howto_2",
+        product: "focus-pro",
+        channel: "in_app",
+        customerId: "byok.user@example.com",
+        subject: "BYOK API key setup with custom OpenAI endpoint",
+        body: "Where do I paste Bearer eyJSuperSecretToken999?",
+      });
+
+      const featEpub = store.createTicket({
+        ticketId: "tkt_dig_feat",
+        product: "focus-pro",
+        channel: "feishu",
+        customerId: "feat.user@example.com",
+        subject: "Feature request: please support EPUB export",
+        body: "Would love to export multi-chapter notes to EPUB.",
+      });
+
+      // Unrelated product ticket to confirm product scoping
+      store.createTicket({
+        ticketId: "tkt_other_prod",
+        product: "other-app",
+        channel: "email",
+        customerId: "other@example.com",
+        subject: "Crash on launch",
+        body: "App crashes immediately",
+      });
+
+      // 2. Seed 3 crash fingerprints out-of-order with occurrence counts 1, 3, and 2
+      store.recordCrash({
+        crashId: "crs_syntax_1",
+        product: "focus-pro",
+        customerId: "alice.dev@example.org",
+        errorName: "SyntaxError",
+        message: "Unexpected token in /Users/alice/focus-pro/config.json",
+        stack: "SyntaxError: Unexpected token\n    at loadCfg (/Users/alice/focus-pro/src/cfg.ts:14:3)",
+        appVersion: "1.4.8",
+        os: "macOS 15.1",
+      });
+
+      for (const idx of [1, 2, 3]) {
+        store.recordCrash({
+          crashId: `crs_range_${idx}`,
+          product: "focus-pro",
+          customerId: `bob${idx}@example.com`,
+          errorName: "RangeError",
+          message: "Offset out of bounds for bob.pii@example.com with sk-liveSecretKey123456",
+          stack: `RangeError: Offset out of bounds\n    at renderPage (/Users/bob/focus-pro/src/render.ts:${80 + idx}:4)`,
+          appVersion: "1.4.9",
+          os: "macOS 15.2",
+        });
+      }
+
+      for (const idx of [1, 2]) {
+        store.recordCrash({
+          crashId: `crs_type_${idx}`,
+          product: "focus-pro",
+          customerId: `charlie${idx}@example.com`,
+          errorName: "TypeError",
+          message: "Nil font with Bearer eyJCrashToken777",
+          stack: `TypeError: Nil font\n    at layout (C:\\Users\\charlie\\focus-pro\\src\\layout.ts:${30 + idx}:9)`,
+          appVersion: "1.4.9",
+          os: "Windows 11",
+        });
+      }
+
+      // 3. Prepare release follow-ups (2 pending) + add 1 synthetic sent follow-up to test filtering
+      const pendingFollowups = store.prepareReleaseFollowups({
+        product: "focus-pro",
+        version: "1.5.0",
+        ticketIds: [featEpub.ticketId],
+      });
+      assert.equal(pendingFollowups.length, 2);
+
+      const digest = buildWeeklyDigest({
+        product: "focus-pro",
+        generatedAt: "2026-11-22T02:00:00.000Z",
+        tickets: store.listTickets(),
+        crashes: [
+          ...store.listCrashes(),
+          // Also pass raw unscrubbed crash input directly to verify pure builder PII scrubbing
+          {
+            fingerprint: "0011223344556677",
+            product: "other-app",
+            errorName: "Error",
+            message: "Unrelated product crash for raw@example.com",
+            count: 99,
+            affectedCustomers: 1,
+            latestVersion: "9.9.9",
+            os: "Linux",
+          },
+        ],
+        followups: [
+          ...pendingFollowups,
+          {
+            followupId: "flw_already_sent",
+            product: "focus-pro",
+            version: "1.4.0",
+            ticketId: "tkt_old",
+            channel: "email",
+            category: "bug",
+            subject: "Already notified bug",
+            status: "sent",
+            createdAt: "2026-11-10T00:00:00.000Z",
+          },
+        ],
+      });
+
+      assert.equal(digest.generatedAt, "2026-11-22T02:00:00.000Z");
+      assert.equal(digest.product, "focus-pro");
+      assert.deepEqual(digest.products, ["focus-pro"]);
+
+      assert.equal(digest.tickets.total, 6);
+      assert.equal(digest.tickets.open, 4);
+      assert.equal(digest.tickets.resolved, 2);
+      assert.equal(digest.tickets.autoReplyReady, 2);
+      assert.equal(digest.tickets.autoReplyHitRate, 33.33);
+      assert.deepEqual(digest.tickets.byCategory, {
+        bug: 2,
+        billing_refund: 1,
+        feature_request: 1,
+        how_to: 2,
+        other: 0,
+      });
+      assert.deepEqual(digest.tickets.bySeverity, {
+        p0: 1,
+        p1: 2,
+        p2: 2,
+        p3: 1,
+      });
+
+      assert.equal(digest.crashes.totalOccurrences, 6);
+      assert.equal(digest.crashes.uniqueFingerprints, 3);
+      assert.deepEqual(
+        digest.crashes.topFingerprints.map((c) => ({
+          errorName: c.errorName,
+          count: c.count,
+        })),
+        [
+          { errorName: "RangeError", count: 3 },
+          { errorName: "TypeError", count: 2 },
+          { errorName: "SyntaxError", count: 1 },
+        ],
+      );
+
+      assert.equal(digest.pendingFollowups.total, 2);
+      assert.deepEqual(
+        digest.pendingFollowups.items.map((f) => f.ticketId).sort(),
+        ["tkt_dig_feat", "tkt_dig_p1_bug"],
+      );
+
+      const md = formatDigestAsMarkdown(digest);
+      const jsonStr = JSON.stringify(digest);
+
+      // Markdown readability & structure checks
+      assert.ok(md.includes("# Weekly Support & Crash Digest — focus-pro"));
+      assert.ok(md.includes("6 total (4 open, 2 resolved)"));
+      assert.ok(md.includes("Auto-Reply Hit Rate (`auto_reply_ready`)**: 33.33% (2/6)"));
+      assert.ok(md.includes("| `bug` | 2 |"));
+      assert.ok(md.includes("| `billing_refund` | 1 |"));
+      assert.ok(md.includes("| `p0` | 1 |"));
+      assert.ok(md.indexOf("RangeError") < md.indexOf("TypeError"));
+      assert.ok(md.indexOf("TypeError") < md.indexOf("SyntaxError"));
+      assert.ok(md.includes("## Pending Release Follow-ups (2)"));
+      assert.ok(!md.includes("flw_already_sent"));
+
+      // Strict zero-raw-PII verification across both JSON and Markdown outputs
+      const rawPiiSamples = [
+        "vip.reporter@example.com",
+        "alice.dev@example.org",
+        "billing.user@example.net",
+        "offline.user@example.com",
+        "byok.user@example.com",
+        "feat.user@example.com",
+        "bob.pii@example.com",
+        "sk-proj-SecretKey999999",
+        "sk-liveSecretKey123456",
+        "OPCL1.vip.secret888",
+        "eyJSuperSecretToken999",
+        "eyJCrashToken777",
+        "/Users/alice/",
+        "/Users/bob/",
+        "C:\\Users\\charlie\\",
+      ];
+      for (const secret of rawPiiSamples) {
+        assert.ok(!md.includes(secret), `Markdown leaked PII: ${secret}`);
+        assert.ok(!jsonStr.includes(secret), `JSON leaked PII: ${secret}`);
+      }
+    } finally {
+      store.close();
     }
   });
 });

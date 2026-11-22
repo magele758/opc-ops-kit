@@ -49,6 +49,22 @@ export type {
 } from "./store.ts";
 
 export {
+  buildWeeklyDigest,
+  DIGEST_FORMATS,
+  formatDigestAsMarkdown,
+} from "./digest.ts";
+export type {
+  DigestCrashInput,
+  DigestCrashItem,
+  DigestFollowupInput,
+  DigestFollowupItem,
+  DigestFormat,
+  DigestTicketInput,
+  WeeklyDigest,
+  WeeklyDigestInput,
+} from "./digest.ts";
+
+export {
   syncActivationToOpcOs,
   syncTicketToOpcOs,
   syncTracesToDataAnalysis,

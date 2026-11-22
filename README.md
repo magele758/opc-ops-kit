@@ -84,8 +84,9 @@ node src/cli.ts followup --product my-mac-app --version 1.2.0
 node src/cli.ts event --product my-mac-app --customer cust_101 --name first_meaningful_action
 node src/cli.ts crash --product my-mac-app --error TypeError --message "Nil ref" --stack "TypeError: Nil ref\n  at run (src/app.ts:10:2)" --version 1.1.9 --os macOS
 
-# 5. View summary & export 17-column traces
+# 5. View summary, generate weekly JSON/Markdown digest & export 17-column traces
 node src/cli.ts summary --product my-mac-app
+node src/cli.ts digest --product my-mac-app --format md
 node src/cli.ts export-traces --product my-mac-app --format csv --out ./data/traces.csv
 
 # 6. Sync with opc-os and data_analysis

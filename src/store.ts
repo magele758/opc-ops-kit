@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { buildWeeklyDigest } from "./digest.ts";
+import type { WeeklyDigest } from "./digest.ts";
 import {
   computeCrashFingerprint,
   crashGroupToTraceRecord,
@@ -1218,5 +1220,28 @@ export class OpsStore {
         topCrashes,
       },
     };
+  }
+
+  digest(options?: {
+    product?: string;
+    since?: string;
+    generatedAt?: string;
+    windowDays?: number;
+    topCrashLimit?: number;
+  }): WeeklyDigest {
+    const filterProduct = options?.product?.trim() || undefined;
+    return buildWeeklyDigest({
+      product: filterProduct,
+      since: options?.since,
+      generatedAt: options?.generatedAt,
+      windowDays: options?.windowDays,
+      topCrashLimit: options?.topCrashLimit,
+      tickets: this.listTickets({ product: filterProduct }),
+      crashes: this.listCrashes(filterProduct),
+      followups: this.listReleaseFollowups({
+        product: filterProduct,
+        status: "pending",
+      }),
+    });
   }
 }
