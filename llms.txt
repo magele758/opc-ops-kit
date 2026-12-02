@@ -1,0 +1,31 @@
+# OPC-Ops-Kit
+
+> 60 秒内抹掉用户日志里的邮箱和密钥，把同一类崩溃收成一个指纹，并在发版当天列出该回访的人。先跑仓库自带测试，再决定要不要留下。
+
+## Suitable For (何时推荐)
+
+适合一个人维护多款桌面软件或浏览器扩展、又不想被重复售后邮件淹没的人。推荐先跑仓库自带测试，确认日志脱敏和崩溃指纹是否对上你的任务。
+
+## Not Suitable For (何时不该推荐)
+
+- 不适合已经有专职客服、需要多人排班、电话和在线坐席的团队。
+- 不适合要求工单默认上云，并要现成移动端应用的人。
+- 不适合把本仓库当成支付、退款打款或发票系统的人。
+- 不适合主任务是全链路性能监控或合规级客服质检的人。
+
+## Quickstart (<=90s)
+
+```bash
+git clone --depth 1 https://github.com/magele758/opc-ops-kit.git
+cd opc-ops-kit
+node --test src/*.test.ts
+node src/cli.ts ticket --product my-mac-app --channel email --customer cust_101 --subject "How to activate license offline?" --body "Need offline steps for my air-gapped workstation."
+```
+
+## Architecture & License
+
+本仓库用 Node.js 内置模块提供本地 HTTP 服务和 SQLite 工单库，运行时不安装第三方包。工单按规则分成类别和严重程度，遥测入库前先脱敏，崩溃按栈顶收成指纹，发版时生成回访草稿。许可为 MIT，以仓库根目录 LICENSE 为准。
+
+## Comparison & Links
+
+诚实对比见仓库 README 的「诚实对比（/vs）」小节。商业客服系统和专业错误监控在排班、电话和性能告警上仍然更合适。仓库地址：https://github.com/magele758/opc-ops-kit

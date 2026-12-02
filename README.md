@@ -1,4 +1,47 @@
-# opc-ops-kit
+# OPC-Ops-Kit — 一个人守着多款软件，60 秒内把重复售后收成可回访的一条结论
+
+60 秒内抹掉用户日志里的邮箱和密钥，把同一类崩溃收成一个指纹，并在发版当天列出该回访的人。先跑仓库自带测试，再决定要不要留下。
+
+## 90 秒快速体验
+
+需要本机已有 Node.js 22.6 或更新版本。不需要 `npm install`，命令与 `package.json` 里的 `test` 脚本以及 `src/cli.ts` 的 `ticket` 子命令一致。
+
+```bash
+git clone --depth 1 https://github.com/magele758/opc-ops-kit.git
+cd opc-ops-kit
+node --test src/*.test.ts
+node src/cli.ts ticket --product my-mac-app --channel email --customer cust_101 --subject "How to activate license offline?" --body "Need offline steps for my air-gapped workstation."
+```
+
+测试会断言邮箱、令牌和本机用户目录已被抹掉，同一类栈收成同一个指纹。`ticket` 会在 `data/opc-ops.db` 写入一条工单，并在终端打印类别、严重程度和建议回复。
+
+## 诚实对比（/vs）
+
+| 维度 | 本项目 | 常见替代方案 / 旧工作流 |
+| --- | --- | --- |
+| 重复的安装与授权提问 | 对上现成说明并起草回复 | 手工逐条回复相同问题 |
+| 用户日志里的密钥 | 写入本地库之前抹掉邮箱、令牌和用户目录 | 原样保存，或转发给第三方后台 |
+| 修好发版之后 | 按版本列出提过该问题的人，生成可重复发送的回访 | 发版后忘记当初是谁提的 |
+| 多人客服、电话和排班 | 只有本机数据库，没有坐席和计费 | 商业客服系统在排班、电话和计费上仍然更合适 |
+| 性能与全量错误监控 | 只做栈顶指纹和本地汇总 | 专业错误监控在采样、性能和告警上仍然更合适 |
+
+## 不适用边界（When Not to Use）
+
+- 不适合已经有专职客服、需要多人排班、电话和在线坐席的团队。
+- 不适合要求工单默认上云，并要现成移动端应用的人。
+- 不适合把本仓库当成支付、退款打款或发票系统。它只整理待处理事项，不划款。
+- Limitations: 说明匹配是关键词规则，不是开放式对话。下游服务需要你自己先启动，本仓库不会替你部署它们。
+- When not to use: 主任务若是全链路性能监控或合规级客服质检，请继续用专门的监控和客服产品。
+
+## 实机演示与验证
+
+仓库里没有截图或 GIF。60 秒体验：在克隆下来的仓库根目录执行上一节的 `node --test src/*.test.ts`。隐私用例检查脱敏，崩溃用例检查指纹稳定。接着执行 `ticket` 命令，终端会打印这条工单的分诊结果。这是可复现的 demo，不依赖外网。
+
+## 唯一出口
+
+桥接尖刀：`opc-ops-kit`
+
+## 技术架构与使用说明
 
 **Zero-Dependency Unified Support CRM, Deterministic L1 Auto-Triage, Privacy-First Telemetry, Crash Fingerprinting, and `opc-os` / `data_analysis` Bridges for One-Person Companies (OPC).**
 
