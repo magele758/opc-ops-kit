@@ -20,6 +20,7 @@ export interface DigestTicketInput {
   routeAction: RouteAction;
   status: TicketStatus;
   createdAt?: string;
+  crashFingerprint?: string | null;
 }
 
 export interface DigestCrashInput {
@@ -67,6 +68,7 @@ export interface DigestCrashItem {
   latestVersion: string;
   os: string;
   lastSeenAt: string;
+  openTicketIds: string[];
 }
 
 export interface DigestFollowupItem {
@@ -247,19 +249,45 @@ export function buildWeeklyDigest(input: WeeklyDigestInput): WeeklyDigest {
     return a.fingerprint.localeCompare(b.fingerprint);
   });
 
+  const linkageTickets = input.tickets.filter((ticket) => {
+    if (rawProduct && ticket.product.trim() !== rawProduct) {
+      return false;
+    }
+    return true;
+  });
+
   const topFingerprints: DigestCrashItem[] = sortedCrashes
     .slice(0, topLimit)
-    .map((crash) => ({
-      fingerprint: scrubPii(crash.fingerprint.trim()),
-      product: scrubPii(crash.product.trim()),
-      errorName: scrubPii(crash.errorName.trim()),
-      message: scrubPii(crash.message.trim()),
-      count: crash.count,
-      affectedCustomers: crash.affectedCustomers ?? 0,
-      latestVersion: scrubPii(crash.latestVersion.trim()),
-      os: scrubPii((crash.os || "unknown").trim()),
-      lastSeenAt: scrubPii((crash.lastSeenAt || "").trim()),
-    }));
+    .map((crash) => {
+      const fingerprintKey = crash.fingerprint.trim();
+      const productKey = crash.product.trim();
+      const openTicketIds =
+        fingerprintKey.length === 0
+          ? []
+          : linkageTickets
+              .filter((ticket) => {
+                const ticketFp = (ticket.crashFingerprint ?? "").trim();
+                return (
+                  ticketFp === fingerprintKey &&
+                  ticket.product.trim() === productKey &&
+                  ticket.status !== "resolved"
+                );
+              })
+              .map((ticket) => scrubPii(ticket.ticketId.trim()));
+
+      return {
+        fingerprint: scrubPii(fingerprintKey),
+        product: scrubPii(productKey),
+        errorName: scrubPii(crash.errorName.trim()),
+        message: scrubPii(crash.message.trim()),
+        count: crash.count,
+        affectedCustomers: crash.affectedCustomers ?? 0,
+        latestVersion: scrubPii(crash.latestVersion.trim()),
+        os: scrubPii((crash.os || "unknown").trim()),
+        lastSeenAt: scrubPii((crash.lastSeenAt || "").trim()),
+        openTicketIds,
+      };
+    });
 
   const sortedFollowups = [...matchedFollowups].sort((a, b) => {
     const aCreated = a.createdAt || "";
@@ -366,12 +394,15 @@ export function formatDigestAsMarkdown(digest: WeeklyDigest): string {
     lines.push("_No crashes recorded._", "");
   } else {
     lines.push(
-      "| Fingerprint | Error | Count | Affected Users | Latest Version | OS | Message |",
-      "| :--- | :--- | ---: | ---: | :--- | :--- | :--- |",
+      "| Fingerprint | Error | Count | Affected Users | Latest Version | OS | Message | Open Tickets |",
+      "| :--- | :--- | ---: | ---: | :--- | :--- | :--- | :--- |",
     );
     for (const crash of digest.crashes.topFingerprints) {
+      const openIds = (crash.openTicketIds ?? [])
+        .map((id) => `\`${escapeMarkdownCell(id)}\``)
+        .join(", ");
       lines.push(
-        `| \`${escapeMarkdownCell(crash.fingerprint)}\` | \`${escapeMarkdownCell(crash.errorName)}\` | ${crash.count} | ${crash.affectedCustomers} | \`${escapeMarkdownCell(crash.latestVersion)}\` | ${escapeMarkdownCell(crash.os)} | ${escapeMarkdownCell(crash.message)} |`,
+        `| \`${escapeMarkdownCell(crash.fingerprint)}\` | \`${escapeMarkdownCell(crash.errorName)}\` | ${crash.count} | ${crash.affectedCustomers} | \`${escapeMarkdownCell(crash.latestVersion)}\` | ${escapeMarkdownCell(crash.os)} | ${escapeMarkdownCell(crash.message)} | ${openIds || "-"} |`,
       );
     }
     lines.push("");

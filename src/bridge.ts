@@ -1,4 +1,5 @@
 import type { StoredTicket } from "./store.ts";
+import { sanitizeLinkageId, scrubPii } from "./telemetry.ts";
 import type { StoredTelemetryEvent, TraceRecord } from "./telemetry.ts";
 import type { RouteAction, TicketCategory, TicketSeverity } from "./triage.ts";
 
@@ -31,6 +32,8 @@ export interface TicketBridgeInput {
   subject: string;
   body: string;
   suggestedReply: string;
+  crashFingerprint?: string | null;
+  traceId?: string | null;
 }
 
 export interface OpcOsActivationSyncResult {
@@ -167,13 +170,22 @@ export async function syncTicketToOpcOs(
   if (ticket.routeAction === "escalate_rd_opportunity") {
     const impact =
       ticket.severity === "p0" ? 5 : ticket.severity === "p1" ? 4 : 3;
+    const evidence = [`ops-ticket://${ticket.ticketId}`];
+    const crashFingerprint = sanitizeLinkageId(ticket.crashFingerprint);
+    const traceId = sanitizeLinkageId(ticket.traceId);
+    if (crashFingerprint) {
+      evidence.push(`ops-crash://${crashFingerprint}`);
+    }
+    if (traceId) {
+      evidence.push(traceId);
+    }
     const opportunityPayload = {
       kind: ticket.category === "bug" ? "issue" : "feature",
       project: ticket.project || ticket.product,
       sourceId: `ops-ticket/${ticket.ticketId}`,
       title: `[${ticket.category.toUpperCase()}] ${ticket.subject}`,
       rationale: ticket.body.slice(0, 800),
-      evidence: [`ops-ticket://${ticket.ticketId}`],
+      evidence,
       impact,
       confidence: 4,
       effort: 3,
@@ -223,7 +235,7 @@ export async function syncTicketToOpcOs(
       kind: "question",
       requiresApproval: true,
       choices: ["批准退款/补偿", "仅回复说明", "转人工跟进"],
-      body: `${ticket.body}\n\n建议回复草稿：\n${ticket.suggestedReply}`,
+      body: scrubPii(ticket.suggestedReply),
     };
 
     const messageResponse = await postJson(
