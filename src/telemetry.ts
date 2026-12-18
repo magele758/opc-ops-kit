@@ -298,6 +298,72 @@ function shortHexId(seed: string, length: number): string {
   return createHash("sha256").update(seed).digest("hex").slice(0, length);
 }
 
+const EXPORT_USER_ID_RE = /^cust_[0-9a-f]{16}$/;
+
+/**
+ * Stable export user id: `cust_` + first 16 lowercase hex chars of
+ * SHA-256(product + "\\n" + customerId). Same product reproduces the hash;
+ * a different product does not.
+ */
+export function customerExportUserId(product: string, customerId: string): string {
+  return `cust_${shortHexId(`${product}\n${customerId}`, 16)}`;
+}
+
+/**
+ * Scrubs PII from a ticket `trace_id` / `crash_fingerprint` while leaving
+ * legitimate hex fingerprints, hex trace ids, and UUIDs unchanged.
+ */
+export function sanitizeLinkageId(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^[0-9a-f]{8,128}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmed,
+    )
+  ) {
+    return trimmed;
+  }
+  return scrubPii(trimmed);
+}
+
+/**
+ * Doctor sample: at most 20 exported trace rows. Telemetry rows that had a
+ * non-empty customerId must use a `cust_` hash and must not echo the raw id.
+ */
+export function exportedTraceUserIdsAreSafe(
+  records: readonly TraceRecord[],
+  events: readonly { eventId: string; customerId: string }[],
+): boolean {
+  const customerByEvent = new Map(
+    events.map((event) => [event.eventId, event.customerId]),
+  );
+  for (const record of records.slice(0, 20)) {
+    const customerId = customerByEvent.get(record.event_id);
+    if (typeof customerId !== "string" || customerId.trim() === "") {
+      continue;
+    }
+    const raw = customerId.trim();
+    if (!EXPORT_USER_ID_RE.test(record.user_id)) {
+      return false;
+    }
+    if (record.user_id.includes("@") || record.user_id === raw) {
+      return false;
+    }
+    if (raw.includes("@") && JSON.stringify(record).includes(raw)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Converts a stored telemetry event into the canonical 17-column `data_analysis`
  * trace schema (`TRACE_COLUMNS`).
@@ -315,6 +381,10 @@ export function telemetryEventToTraceRecord(
   if (event.reference) {
     propsPayload.reference = event.reference;
   }
+  const rawCustomerId = event.customerId.trim();
+  const userId = rawCustomerId
+    ? customerExportUserId(event.product.trim(), rawCustomerId)
+    : "";
 
   return {
     event_id: event.eventId,
@@ -322,7 +392,7 @@ export function telemetryEventToTraceRecord(
     span_id: spanId,
     parent_span_id: event.parentSpanId || "",
     session_id: event.sessionId,
-    user_id: scrubPii(event.customerId),
+    user_id: userId,
     event_type: event.eventType || "telemetry",
     event_name: event.eventName,
     service_name: event.product,
@@ -367,12 +437,12 @@ export function crashGroupToTraceRecord(crash: StoredCrashGroup): TraceRecord {
     properties: JSON.stringify({
       fingerprint: crash.fingerprint,
       errorName: crash.errorName,
-      message: crash.message,
+      message: scrubPii(crash.message),
       count: crash.count,
       affectedCustomers: crash.affectedCustomers,
       latestVersion: crash.latestVersion,
       versions: crash.versions,
-      os: crash.os,
+      os: scrubPii(crash.os),
     }),
   };
 }

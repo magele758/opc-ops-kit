@@ -9,6 +9,7 @@ import {
   computeCrashFingerprint,
   crashGroupToTraceRecord,
   generateTelemetryIds,
+  sanitizeLinkageId,
   scrubPii,
   scrubPiiValue,
   telemetryEventToTraceRecord,
@@ -53,6 +54,8 @@ export interface CreateTicketInput {
   body: string;
   externalRef?: string;
   createdAt?: string;
+  traceId?: string;
+  crashFingerprint?: string;
 }
 
 export interface StoredTicket {
@@ -75,6 +78,8 @@ export interface StoredTicket {
   createdAt: string;
   updatedAt: string;
   resolvedAt: string | null;
+  traceId: string | null;
+  crashFingerprint: string | null;
 }
 
 export interface ReleaseFollowup {
@@ -197,7 +202,9 @@ export class OpsStore {
         fixed_in_version TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        resolved_at TEXT
+        resolved_at TEXT,
+        trace_id TEXT,
+        crash_fingerprint TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_ops_tickets_product_status
@@ -269,6 +276,20 @@ export class OpsStore {
       CREATE INDEX IF NOT EXISTS idx_ops_followups_product_status
         ON ops_release_followups(product, status);
     `);
+    this.ensureTicketLinkageColumns();
+  }
+
+  private ensureTicketLinkageColumns(): void {
+    const rows = this.db
+      .prepare(`PRAGMA table_info(ops_tickets)`)
+      .all() as Array<{ name: string }>;
+    const names = new Set(rows.map((row) => row.name));
+    if (!names.has("trace_id")) {
+      this.db.exec(`ALTER TABLE ops_tickets ADD COLUMN trace_id TEXT`);
+    }
+    if (!names.has("crash_fingerprint")) {
+      this.db.exec(`ALTER TABLE ops_tickets ADD COLUMN crash_fingerprint TEXT`);
+    }
   }
 
   private seedDefaultKb(): void {
@@ -385,6 +406,16 @@ export class OpsStore {
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       resolvedAt: row.resolved_at !== null ? String(row.resolved_at) : null,
+      traceId:
+        row.trace_id !== null && row.trace_id !== undefined && String(row.trace_id) !== ""
+          ? String(row.trace_id)
+          : null,
+      crashFingerprint:
+        row.crash_fingerprint !== null &&
+        row.crash_fingerprint !== undefined &&
+        String(row.crash_fingerprint) !== ""
+          ? String(row.crash_fingerprint)
+          : null,
     };
   }
 
@@ -421,6 +452,8 @@ export class OpsStore {
 
     const now = input.createdAt || new Date().toISOString();
     const externalRef = input.externalRef?.trim() || null;
+    const traceId = sanitizeLinkageId(input.traceId);
+    const crashFingerprint = sanitizeLinkageId(input.crashFingerprint);
     const status: TicketStatus = externalRef
       ? "escalated"
       : triaged.routeAction === "manual_review"
@@ -434,8 +467,9 @@ export class OpsStore {
           ticket_id, product, project, channel, customer_id,
           subject, body, category, severity, route_action,
           matched_kb_id, suggested_reply, status, external_ref,
-          resolution_note, fixed_in_version, created_at, updated_at, resolved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)
+          resolution_note, fixed_in_version, created_at, updated_at, resolved_at,
+          trace_id, crash_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, ?, ?)
       `,
       )
       .run(
@@ -455,6 +489,8 @@ export class OpsStore {
         externalRef,
         now,
         now,
+        traceId,
+        crashFingerprint,
       );
 
     return this.getTicket(ticketId)!;

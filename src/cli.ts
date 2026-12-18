@@ -13,7 +13,11 @@ import { DIGEST_FORMATS, formatDigestAsMarkdown } from "./digest.ts";
 import type { DigestFormat } from "./digest.ts";
 import { createOpsServer, DEFAULT_HOST, DEFAULT_PORT } from "./server.ts";
 import { OpsStore } from "./store.ts";
-import { formatTracesAsCsv, TRACE_COLUMNS } from "./telemetry.ts";
+import {
+  exportedTraceUserIdsAreSafe,
+  formatTracesAsCsv,
+  TRACE_COLUMNS,
+} from "./telemetry.ts";
 import { DEFAULT_KB_ARTICLES, TICKET_CHANNELS } from "./triage.ts";
 import type { TicketChannel } from "./triage.ts";
 
@@ -26,6 +30,7 @@ Commands:
   serve           Start the local HTTP API server (default 127.0.0.1:52333)
   doctor          Run health diagnostics (opc-ops doctor [--db <path>])
   ticket          Create and deterministically L1-triage a support ticket
+                  [--trace-id <id>] [--crash-fingerprint <fp>]
   resolve         Mark a support ticket as resolved (optionally linked to version)
   followup        Prepare idempotent release follow-up messages for resolved tickets
   event           Record a privacy-scrubbed client telemetry event
@@ -153,10 +158,15 @@ export async function runCli(
         const openTicketsCount = stats.tickets.open;
         const crashGroupsCount = stats.telemetry.uniqueCrashFingerprints;
         const traceColumnsCount = TRACE_COLUMNS.length;
+        const exportUserIdSampleOk = exportedTraceUserIdsAreSafe(
+          store.exportTraces().slice(0, 20),
+          store.listTelemetryEvents(),
+        );
         const ok =
           dbReady &&
           kbArticlesCount >= DEFAULT_KB_ARTICLES.length &&
-          traceColumnsCount === 17;
+          traceColumnsCount === 17 &&
+          exportUserIdSampleOk;
 
         io.log(
           JSON.stringify(
@@ -169,6 +179,7 @@ export async function runCli(
               openTicketsCount,
               crashGroupsCount,
               traceColumnsCount,
+              exportUserIdSampleOk,
             },
             null,
             2,
@@ -192,6 +203,8 @@ export async function runCli(
           customer: { type: "string" },
           subject: { type: "string" },
           body: { type: "string" },
+          "trace-id": { type: "string" },
+          "crash-fingerprint": { type: "string" },
         },
         strict: false,
       });
@@ -228,6 +241,12 @@ export async function runCli(
           customerId,
           subject,
           body,
+          traceId:
+            typeof values["trace-id"] === "string" ? values["trace-id"] : undefined,
+          crashFingerprint:
+            typeof values["crash-fingerprint"] === "string"
+              ? values["crash-fingerprint"]
+              : undefined,
         });
         io.log(JSON.stringify(ticket, null, 2));
       } finally {

@@ -324,6 +324,10 @@ export function createOpsServer(options: OpsServerOptions = {}): OpsServerInstan
             subject,
             body: ticketBody,
             externalRef: optionalString(body, "externalRef"),
+            traceId: optionalString(body, "traceId") ?? optionalString(body, "trace_id"),
+            crashFingerprint:
+              optionalString(body, "crashFingerprint") ??
+              optionalString(body, "crash_fingerprint"),
           });
 
           const { opcOsUrl, opcOsToken } = getOpcOsConfig();
